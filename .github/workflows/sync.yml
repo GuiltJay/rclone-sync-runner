@@ -1,0 +1,72 @@
+name: Rclone Sync Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub runner label"
+        required: false
+        default: "ubuntu-latest"
+        type: choice
+        options:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+      dry_run:
+        description: "Force dry-run on all jobs"
+        required: false
+        default: false
+        type: boolean
+      skip_about:
+        description: "Skip remote usage checks (rclone about)"
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    # Adjust or disable as needed (default: daily at 03:00 UTC)
+    - cron: '0 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rclone-sync-runner
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Run Sync
+    runs-on: ${{ github.event.inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 340
+    steps:
+      - name: Checkout runner
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install rclone
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
+          echo "stage=rclone ok"
+
+      - name: Execute private sync and push private report
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          JOBS_CONFIG_B64: ${{ secrets.JOBS_CONFIG_B64 }}
+          REPORTS_REPO: ${{ secrets.REPORTS_REPO }}
+          REPORTS_TOKEN: ${{ secrets.REPORTS_TOKEN }}
+          FORCE_DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          SKIP_ABOUT: ${{ github.event.inputs.skip_about || 'false' }}
+        run: python3 scripts/run_sync.py
+
+      - name: Wipe temp workspace
+        if: always()
+        run: |
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            rm -rf "${RUNNER_TEMP}/rcsync_"* 2>/dev/null || true
+          fi
+          echo "stage=cleanup ok"

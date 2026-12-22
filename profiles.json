@@ -1,0 +1,143 @@
+{
+  "global": [
+    "--buffer-size", "64M",
+    "--use-mmap",
+    "--multi-thread-streams", "8",
+    "--multi-thread-cutoff", "64M",
+    "--multi-thread-write-buffer-size", "16M",
+    "--retries", "5",
+    "--retries-sleep", "5s",
+    "--low-level-retries", "10",
+    "--timeout", "5m",
+    "--contimeout", "30s",
+    "--stats", "15s",
+    "--stats-log-level", "INFO",
+    "--use-json-log",
+    "--log-level", "INFO"
+  ],
+  "default": {
+    "transfers": 16,
+    "checkers": 32,
+    "tpslimit": 0,
+    "tpslimit_burst": 0,
+    "fast_list": true,
+    "flags": []
+  },
+  "backends": {
+    "b2": {
+      "transfers": 32,
+      "checkers": 64,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": true,
+      "flags": [
+        "--b2-upload-concurrency", "8",
+        "--b2-chunk-size", "96M",
+        "--b2-upload-cutoff", "96M",
+        "--b2-hard-delete=false"
+      ]
+    },
+    "drive": {
+      "transfers": 8,
+      "checkers": 16,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": true,
+      "flags": [
+        "--drive-chunk-size", "128M",
+        "--drive-upload-cutoff", "128M",
+        "--drive-pacer-min-sleep", "10ms",
+        "--drive-pacer-burst", "200",
+        "--drive-stop-on-upload-limit"
+      ]
+    },
+    "dropbox": {
+      "transfers": 12,
+      "checkers": 16,
+      "tpslimit": 12,
+      "tpslimit_burst": 24,
+      "fast_list": false,
+      "flags": [
+        "--dropbox-batch-mode", "sync",
+        "--dropbox-batch-size", "100",
+        "--dropbox-chunk-size", "148M"
+      ]
+    },
+    "onedrive": {
+      "transfers": 8,
+      "checkers": 16,
+      "tpslimit": 10,
+      "tpslimit_burst": 16,
+      "fast_list": true,
+      "flags": [
+        "--onedrive-chunk-size", "102400Ki",
+        "--onedrive-delta"
+      ]
+    },
+    "pcloud": {
+      "transfers": 8,
+      "checkers": 16,
+      "tpslimit": 8,
+      "tpslimit_burst": 16,
+      "fast_list": false,
+      "flags": []
+    },
+    "mega": {
+      "transfers": 4,
+      "checkers": 8,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": false,
+      "flags": [
+        "--mega-hard-delete=false"
+      ]
+    },
+    "s3": {
+      "transfers": 32,
+      "checkers": 64,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": true,
+      "flags": [
+        "--s3-upload-concurrency", "8",
+        "--s3-chunk-size", "64M",
+        "--s3-upload-cutoff", "64M"
+      ]
+    },
+    "sftp": {
+      "transfers": 16,
+      "checkers": 32,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": false,
+      "flags": [
+        "--sftp-concurrency", "64",
+        "--sftp-chunk-size", "128Ki"
+      ]
+    },
+    "webdav": {
+      "transfers": 8,
+      "checkers": 16,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": false,
+      "flags": []
+    },
+    "ftp": {
+      "transfers": 8,
+      "checkers": 16,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": false,
+      "flags": []
+    },
+    "local": {
+      "transfers": 16,
+      "checkers": 32,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": false,
+      "flags": []
+    }
+  }
+}

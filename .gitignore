@@ -1,0 +1,6 @@
+rclone.conf
+jobs.json
+*.log
+*.jsonl
+__pycache__/
+.env
