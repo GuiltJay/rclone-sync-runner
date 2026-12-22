@@ -21,9 +21,14 @@ on:
         required: false
         default: false
         type: boolean
-  schedule:
-    # Adjust or disable as needed (default: daily at 03:00 UTC)
-    - cron: '0 3 * * *'
+      report_label:
+        description: "Optional report label (stored in private report only)"
+        required: false
+        default: ""
+        type: string
+  # Enable schedule once baseline dry-run is verified:
+  # schedule:
+  #   - cron: '0 3 * * *'
 
 permissions:
   contents: read
@@ -61,6 +66,7 @@ jobs:
           REPORTS_TOKEN: ${{ secrets.REPORTS_TOKEN }}
           FORCE_DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           SKIP_ABOUT: ${{ github.event.inputs.skip_about || 'false' }}
+          REPORT_LABEL: ${{ github.event.inputs.report_label || '' }}
         run: python3 scripts/run_sync.py
 
       - name: Wipe temp workspace

@@ -249,6 +249,73 @@ def check_path_size(rclone_bin: str, conf_path: Path, spec: str) -> dict:
     return out
 
 
+def run_verify(rclone_bin: str, conf_path: Path, src: str, dst: str, flags: list[str], log_path: Path, dry_run: bool) -> dict:
+    """Cross-verify transferred data using rclone check --one-way."""
+    if dry_run:
+        return {"ran": False, "skippedReason": "dry_run", "exitCode": None, "matches": 0, "differences": 0, "errors": 0, "errorMessages": []}
+    # Keep only check-safe flags (checkers, tpslimit, fast-list, retries, timeouts, logging)
+    keep_value = {"--checkers", "--tpslimit", "--tpslimit-burst", "--retries", "--retries-sleep", "--low-level-retries", "--timeout", "--contimeout", "--drive-pacer-min-sleep", "--drive-pacer-burst"}
+    keep_bool = {"--fast-list", "--use-json-log", "--use-mmap", "--onedrive-delta", "--drive-server-side-across-configs"}
+    chk_flags = []
+    i = 0
+    while i < len(flags):
+        tok = flags[i]
+        if tok in keep_bool:
+            chk_flags.append(tok)
+            i += 1
+        elif tok in keep_value and i + 1 < len(flags):
+            chk_flags.extend([tok, flags[i + 1]])
+            i += 2
+        elif tok.startswith("--log-level"):
+            chk_flags.extend([tok, flags[i + 1]] if "=" not in tok and i + 1 < len(flags) else [tok])
+            i += 2 if "=" not in tok else 1
+        else:
+            i += 1
+    if "--use-json-log" not in chk_flags:
+        chk_flags.append("--use-json-log")
+
+    cmd = [rclone_bin, "--config", str(conf_path), "check", src, dst, "--one-way", "--log-file", str(log_path), *chk_flags]
+    proc = run_silent(cmd)
+    matches = 0
+    diffs = 0
+    errs = []
+    seen = set()
+    if log_path.is_file():
+        with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                msg = (ev.get("msg") or "").strip()
+                obj = (ev.get("object") or "").strip()
+                lvl = (ev.get("level") or "").lower()
+                if "matching files" in msg.lower():
+                    import re
+                    m = re.search(r"(\d+)\s+matching files", msg, re.I)
+                    if m:
+                        matches = int(m.group(1))
+                elif "differences found" in msg.lower():
+                    import re
+                    m = re.search(r"(\d+)\s+differences found", msg, re.I)
+                    if m:
+                        diffs = int(m.group(1))
+                if lvl in ("error", "critical", "fatal"):
+                    e = f"{obj}: {msg}" if obj else msg
+                    if e and e not in seen and len(errs) < 100:
+                        seen.add(e)
+                        errs.append(e[:400])
+    return {
+        "ran": True,
+        "skippedReason": None,
+        "exitCode": proc.returncode,
+        "matches": matches,
+        "differences": diffs,
+        "errors": len(errs),
+        "errorMessages": errs,
+    }
+
+
 def render_html_dashboard(history: list[dict], latest: dict) -> str:
     esc = html.escape
     total_all_bytes = sum(int(r.get("totalBytes", 0)) for r in history)
@@ -275,6 +342,11 @@ def render_html_dashboard(history: list[dict], latest: dict) -> str:
         st_lbl = "OK" if j["exitCode"] == 0 and j["errors"] == 0 else f"EXIT {j['exitCode']} / {j['errors']} err"
         src_sz = fmt_bytes(j["srcSize"]["bytes"]) + f" ({j['srcSize']['count']} files)" if j.get("srcSize", {}).get("ok") else "n/a"
         dst_sz = fmt_bytes(j["dstSize"]["bytes"]) + f" ({j['dstSize']['count']} files)" if j.get("dstSize", {}).get("ok") else "n/a"
+        v = j.get("verify") or {}
+        if v.get("ran"):
+            v_lbl = f"✓ {v.get('matches',0)} match" if v.get("exitCode") == 0 and v.get("differences", 0) == 0 else f"✗ {v.get('differences',0)} diff / {v.get('errors',0)} err"
+        else:
+            v_lbl = "skipped (dry)" if v.get("skippedReason") == "dry_run" else "-"
         job_rows += (
             f"<tr><td class='mono'><strong>{esc(j['label'])}</strong></td>"
             f"<td class='mono'>{esc(j['mode'])}{' (dry)' if j.get('dryRun') else ''}</td>"
@@ -282,6 +354,7 @@ def render_html_dashboard(history: list[dict], latest: dict) -> str:
             f"<td class='mono'>{esc(fmt_bytes(j['bytes']))} / {j['transfers']}</td>"
             f"<td class='mono'>{esc(fmt_speed(j['avgSpeedBps']))}<br><span class='muted'>peak {esc(fmt_speed(j['peakSpeedBps']))}</span></td>"
             f"<td class='mono muted'>{esc(src_sz)}<br>→ {esc(dst_sz)}</td>"
+            f"<td class='mono muted'>{esc(v_lbl)}</td>"
             f"<td><span class='badge {st_cls}'>{esc(st_lbl)}</span></td></tr>"
         )
         if j.get("errorMessages"):
@@ -331,7 +404,7 @@ tr:last-child td{{border-bottom:none;}}
 .badge.bad{{color:var(--bad);border-color:rgba(248,113,113,.35);}}
 pre{{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;}}
 </style></head><body><div class="wrap">
-<header><div><h1>Rclone Sync Dashboard (Private)</h1><div class="sub">Latest run: {esc(latest['timestamp'])} · {len(history)} total runs archived</div></div>
+<header><div><h1>Rclone Sync Dashboard (Private)</h1><div class="sub">{esc(latest.get('reportLabel') or 'Run Report')} · Latest run: {esc(latest['timestamp'])} · {len(history)} total runs archived</div></div>
 <button class="btn" id="tb" type="button">light</button></header>
 <section class="kpis">
   <div class="kpi"><div class="k">Latest Transferred</div><div class="v">{esc(fmt_bytes(latest.get('totalBytes', 0)))}</div><div class="sub">{latest.get('totalFiles', 0)} files</div></div>
@@ -340,7 +413,7 @@ pre{{background:var(--bg);border:1px solid var(--border);border-radius:8px;paddi
   <div class="kpi"><div class="k">Latest / Total Errors</div><div class="v" style="color:var(--{'ok' if latest.get('totalErrors',0)==0 else 'bad'})">{latest.get('totalErrors', 0)} / {total_all_errors}</div></div>
 </section>
 <h2>Latest Run — Transfer Jobs</h2>
-<div class="card"><table><thead><tr><th>Job</th><th>Mode</th><th>Route</th><th>Transferred / Files</th><th>Speed</th><th>Size Check (Src → Dst)</th><th>Status</th></tr></thead><tbody>{job_rows or "<tr><td colspan='7' class='muted'>No jobs</td></tr>"}</tbody></table></div>
+<div class="card"><table><thead><tr><th>Job</th><th>Mode</th><th>Route</th><th>Transferred / Files</th><th>Speed</th><th>Size Check (Src → Dst)</th><th>Verify</th><th>Status</th></tr></thead><tbody>{job_rows or "<tr><td colspan='8' class='muted'>No jobs</td></tr>"}</tbody></table></div>
 <h2>Drive Usage (rclone about)</h2>
 <div class="card"><table><thead><tr><th>Remote</th><th>Type</th><th>Used</th><th>Free</th><th>Total</th><th>%</th></tr></thead><tbody>{usage_rows or "<tr><td colspan='6' class='muted'>No usage data</td></tr>"}</tbody></table></div>
 {"<h2>Errors in Latest Run</h2>" + err_blocks if err_blocks else ""}
@@ -357,7 +430,7 @@ def render_md_summary(history: list[dict], latest: dict) -> str:
     lines = [
         "# Rclone Sync Reports (Private)",
         "",
-        f"_Latest run: **{latest['timestamp']}** · Total runs: **{len(history)}**_",
+        f"_**{latest.get('reportLabel') or 'Run Report'}** · Latest run: **{latest['timestamp']}** · Total runs: **{len(history)}**_",
         "",
         "## Latest Run Summary",
         f"- **Transferred:** {fmt_bytes(latest.get('totalBytes', 0))} ({latest.get('totalFiles', 0)} files)",
@@ -464,6 +537,7 @@ def main() -> int:
         reports_token = os.environ.get("REPORTS_TOKEN", "").strip()
         force_dry = os.environ.get("FORCE_DRY_RUN", "false").lower() == "true"
         skip_about = os.environ.get("SKIP_ABOUT", "false").lower() == "true"
+        report_label = os.environ.get("REPORT_LABEL", "").strip() or ("Dry Run" if force_dry else "Scheduled Run")
         rclone_bin = shutil.which("rclone") or "rclone"
 
         if not conf_b64 or not jobs_b64 or not reports_repo or not reports_token:
@@ -506,6 +580,7 @@ def main() -> int:
                 mode = "copy"
             dry_run = force_dry or bool(job.get("dry_run", False))
             check_sz = bool(job.get("check_size", True))
+            do_verify = bool(job.get("verify", False))
             extra_flags = job.get("extra_flags") or []
 
             src_remote = extract_remote_name(src)
@@ -529,6 +604,14 @@ def main() -> int:
             if proc.returncode != 0:
                 had_failure = True
 
+            verify_res = {"ran": False, "skippedReason": None, "exitCode": None, "matches": 0, "differences": 0, "errors": 0, "errorMessages": []}
+            if do_verify and mode == "copy":
+                vlog_path = logs_dir / f"{jid}_verify.jsonl"
+                log_files[f"{jid}_verify"] = vlog_path
+                verify_res = run_verify(rclone_bin, conf_path, src, dst, flags, vlog_path, dry_run)
+                if verify_res.get("ran") and verify_res.get("exitCode") != 0:
+                    had_failure = True
+
             src_size = check_path_size(rclone_bin, conf_path, src) if check_sz else {"ok": False, "count": 0, "bytes": 0}
             dst_size = check_path_size(rclone_bin, conf_path, dst) if check_sz else {"ok": False, "count": 0, "bytes": 0}
 
@@ -546,6 +629,7 @@ def main() -> int:
                 "flagsUsed": flags,
                 "srcSize": src_size,
                 "dstSize": dst_size,
+                "verify": verify_res,
                 **parsed,
             })
             say(f"stage=job_{idx:02d} done status={'ok' if proc.returncode == 0 else 'warn'}")
@@ -567,6 +651,7 @@ def main() -> int:
         latest = {
             "timestamp": ts.isoformat().replace("+00:00", "Z"),
             "runStamp": run_stamp,
+            "reportLabel": report_label,
             "wallSeconds": round(wall_total, 2),
             "totalBytes": total_bytes,
             "totalFiles": total_files,
