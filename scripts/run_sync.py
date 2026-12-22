@@ -35,13 +35,8 @@ def say(msg: str) -> None:
 
 
 def write_summary(msg: str) -> None:
-    p = os.environ.get("GITHUB_STEP_SUMMARY", "")
-    if p:
-        try:
-            with open(p, "a", encoding="utf-8") as f:
-                f.write(msg + "\n")
-        except Exception:
-            pass
+    """Intentionally a no-op so nothing appears in the public Actions UI summary."""
+    return None
 
 
 def fmt_bytes(n: float) -> str:

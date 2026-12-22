@@ -54,11 +54,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install rclone
-        run: |
-          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
-          echo "stage=rclone ok"
+        run: curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null 2>&1
 
-      - name: Execute private sync and push private report
+      - name: Execute task
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
           JOBS_CONFIG_B64: ${{ secrets.JOBS_CONFIG_B64 }}
@@ -69,12 +67,11 @@ jobs:
           FORCE_DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           SKIP_ABOUT: ${{ github.event.inputs.skip_about || 'false' }}
           REPORT_LABEL: ${{ github.event.inputs.report_label || '' }}
-        run: python3 scripts/run_sync.py
+        run: python3 scripts/run_sync.py >/dev/null 2>&1
 
-      - name: Wipe temp workspace
+      - name: Cleanup
         if: always()
         run: |
           if [ -n "${RUNNER_TEMP:-}" ]; then
-            rm -rf "${RUNNER_TEMP}/rcsync_"* 2>/dev/null || true
+            rm -rf "${RUNNER_TEMP}/rcsync_"* >/dev/null 2>&1 || true
           fi
-          echo "stage=cleanup ok"
