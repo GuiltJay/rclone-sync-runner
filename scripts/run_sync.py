@@ -17,7 +17,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -247,6 +249,75 @@ def check_path_size(rclone_bin: str, conf_path: Path, spec: str) -> dict:
     except Exception:
         pass
     return out
+
+
+def dash_post(dash_url: str, ingest_key: str, endpoint: str, payload: dict) -> None:
+    """Silently POST live telemetry or run snapshot to the private CF Worker dashboard."""
+    if not dash_url or not ingest_key:
+        return
+    try:
+        url = dash_url.rstrip("/") + endpoint
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {ingest_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "rclone-sync-runner/1.0",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            resp.read()
+    except Exception:
+        pass
+
+
+class LiveTelemetryPusher:
+    """Daemon thread tailing rclone JSONL logs and pushing live progress every 5s."""
+
+    def __init__(self, dash_url: str, ingest_key: str, log_path: Path, job_label: str, route: str, dry_run: bool, stage: str = "copy"):
+        self.dash_url = dash_url
+        self.ingest_key = ingest_key
+        self.log_path = log_path
+        self.job_label = job_label
+        self.route = route
+        self.dry_run = dry_run
+        self.stage = stage
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def start(self) -> None:
+        if self.dash_url and self.ingest_key:
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=3)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            parsed = parse_rclone_jsonl(self.log_path)
+            eta = None
+            rem = max(0, parsed["totalBytes"] - parsed["bytes"])
+            if rem > 0 and parsed["avgSpeedBps"] > 0:
+                eta = rem / parsed["avgSpeedBps"]
+            dash_post(self.dash_url, self.ingest_key, "/api/live", {
+                "active": True,
+                "jobLabel": self.job_label,
+                "route": self.route,
+                "stage": self.stage,
+                "dryRun": self.dry_run,
+                "bytes": parsed["bytes"],
+                "totalBytes": parsed["totalBytes"],
+                "speedBps": parsed["avgSpeedBps"],
+                "peakSpeedBps": parsed["peakSpeedBps"],
+                "etaSeconds": eta,
+                "transfers": parsed["transfers"],
+                "errors": parsed["errors"],
+            })
+            self._stop.wait(5)
 
 
 def run_verify(rclone_bin: str, conf_path: Path, src: str, dst: str, flags: list[str], log_path: Path, dry_run: bool) -> dict:
@@ -537,6 +608,8 @@ def main() -> int:
         reports_token = os.environ.get("REPORTS_TOKEN", "").strip()
         force_dry = os.environ.get("FORCE_DRY_RUN", "false").lower() == "true"
         skip_about = os.environ.get("SKIP_ABOUT", "false").lower() == "true"
+        dash_url = os.environ.get("DASH_URL", "").strip()
+        dash_ingest_key = os.environ.get("DASH_INGEST_KEY", "").strip()
         report_label = os.environ.get("REPORT_LABEL", "").strip() or ("Dry Run" if force_dry else "Scheduled Run")
         rclone_bin = shutil.which("rclone") or "rclone"
 
@@ -596,8 +669,13 @@ def main() -> int:
             log_files[jid] = log_path
             cmd = [rclone_bin, "--config", str(conf_path), mode, src, dst, "--log-file", str(log_path), *flags]
 
+            pusher = LiveTelemetryPusher(dash_url, dash_ingest_key, log_path, label, f"{src} → {dst}", dry_run, stage=mode)
+            pusher.start()
             jt0 = time.perf_counter()
-            proc = run_silent(cmd)
+            try:
+                proc = run_silent(cmd)
+            finally:
+                pusher.stop()
             jwall = time.perf_counter() - jt0
 
             parsed = parse_rclone_jsonl(log_path)
@@ -665,6 +743,7 @@ def main() -> int:
 
         push_private_report(reports_repo, reports_token, work_dir, run_stamp, latest, log_files)
         say("stage=push ok")
+        dash_post(dash_url, dash_ingest_key, "/api/run", latest)
         write_summary("Sync finished. Private report pushed to reports repository.")
         return 0 if not had_failure else 2
 

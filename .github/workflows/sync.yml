@@ -64,6 +64,8 @@ jobs:
           JOBS_CONFIG_B64: ${{ secrets.JOBS_CONFIG_B64 }}
           REPORTS_REPO: ${{ secrets.REPORTS_REPO }}
           REPORTS_TOKEN: ${{ secrets.REPORTS_TOKEN }}
+          DASH_URL: ${{ secrets.DASH_URL }}
+          DASH_INGEST_KEY: ${{ secrets.DASH_INGEST_KEY }}
           FORCE_DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           SKIP_ABOUT: ${{ github.event.inputs.skip_about || 'false' }}
           REPORT_LABEL: ${{ github.event.inputs.report_label || '' }}
