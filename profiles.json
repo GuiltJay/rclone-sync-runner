@@ -138,6 +138,14 @@
       "tpslimit_burst": 0,
       "fast_list": false,
       "flags": []
+    },
+    "crypt": {
+      "transfers": 8,
+      "checkers": 16,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
+      "fast_list": true,
+      "flags": []
     }
   }
 }
