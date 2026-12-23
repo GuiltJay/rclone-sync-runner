@@ -315,6 +315,40 @@ class LiveTelemetryPusher:
             self._stop.wait(15)
 
 
+def run_rclone_with_budget(cmd: list[str], deadline_mono: float) -> tuple[int, bool]:
+    """Run rclone silently, stopping cleanly with SIGTERM when total run budget expires."""
+    import signal
+    remaining = deadline_mono - time.monotonic()
+    if remaining <= 30:
+        return 0, True
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    timed_out = False
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            return rc, timed_out
+        if time.monotonic() >= deadline_mono:
+            timed_out = True
+            try:
+                proc.send_signal(signal.SIGTERM)
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+            return proc.returncode if proc.returncode is not None else -15, True
+        time.sleep(2)
+
+
 def run_verify(rclone_bin: str, conf_path: Path, src: str, dst: str, flags: list[str], log_path: Path, dry_run: bool) -> dict:
     """Cross-verify transferred data using rclone check --one-way."""
     if dry_run:
@@ -605,6 +639,8 @@ def main() -> int:
         skip_about = os.environ.get("SKIP_ABOUT", "false").lower() == "true"
         dash_url = os.environ.get("DASH_URL", "").strip()
         dash_ingest_key = os.environ.get("DASH_INGEST_KEY", "").strip()
+        max_run_seconds = int(os.environ.get("MAX_RUN_SECONDS", "18000"))  # 5h default (40m before 340m kill)
+        deadline_mono = time.monotonic() + max_run_seconds
         report_label = os.environ.get("REPORT_LABEL", "").strip() or ("Dry Run" if force_dry else "Scheduled Run")
         rclone_bin = shutil.which("rclone") or "rclone"
 
@@ -637,8 +673,12 @@ def main() -> int:
         job_results = []
         log_files: dict[str, Path] = {}
         had_failure = False
+        budget_hit = False
 
         for idx, job in enumerate(jobs, 1):
+            if time.monotonic() >= deadline_mono - 60:
+                budget_hit = True
+                break
             jid = f"job_{idx:02d}"
             label = str(job.get("id") or job.get("label") or jid)
             src = str(job.get("src") or "").strip()
@@ -668,25 +708,28 @@ def main() -> int:
             pusher.start()
             jt0 = time.perf_counter()
             try:
-                proc = run_silent(cmd)
+                rc, hit = run_rclone_with_budget(cmd, deadline_mono)
             finally:
                 pusher.stop()
             jwall = time.perf_counter() - jt0
 
             parsed = parse_rclone_jsonl(log_path)
-            if proc.returncode != 0:
+            if hit:
+                budget_hit = True
+            elif rc != 0:
                 had_failure = True
 
             verify_res = {"ran": False, "skippedReason": None, "exitCode": None, "matches": 0, "differences": 0, "errors": 0, "errorMessages": []}
-            if do_verify and mode == "copy":
+            if do_verify and mode == "copy" and not hit and time.monotonic() < deadline_mono - 120:
                 vlog_path = logs_dir / f"{jid}_verify.jsonl"
                 log_files[f"{jid}_verify"] = vlog_path
                 verify_res = run_verify(rclone_bin, conf_path, src, dst, flags, vlog_path, dry_run)
                 if verify_res.get("ran") and verify_res.get("exitCode") != 0:
                     had_failure = True
 
-            src_size = check_path_size(rclone_bin, conf_path, src) if check_sz else {"ok": False, "count": 0, "bytes": 0}
-            dst_size = check_path_size(rclone_bin, conf_path, dst) if check_sz else {"ok": False, "count": 0, "bytes": 0}
+            check_now = check_sz and not hit and time.monotonic() < deadline_mono - 120
+            src_size = check_path_size(rclone_bin, conf_path, src) if check_now else {"ok": False, "count": 0, "bytes": 0}
+            dst_size = check_path_size(rclone_bin, conf_path, dst) if check_now else {"ok": False, "count": 0, "bytes": 0}
 
             job_results.append({
                 "id": jid,
@@ -697,7 +740,8 @@ def main() -> int:
                 "dst": dst,
                 "srcType": src_type,
                 "dstType": dst_type,
-                "exitCode": proc.returncode,
+                "exitCode": 0 if hit else rc,
+                "budgetStopped": hit,
                 "wallSeconds": round(jwall, 2),
                 "flagsUsed": flags,
                 "srcSize": src_size,
@@ -705,7 +749,9 @@ def main() -> int:
                 "verify": verify_res,
                 **parsed,
             })
-            say(f"stage=job_{idx:02d} done status={'ok' if proc.returncode == 0 else 'warn'}")
+            say(f"stage=job_{idx:02d} done status={'budget' if hit else ('ok' if rc == 0 else 'warn')}")
+            if hit:
+                break
 
         remote_usage = []
         if not skip_about:
@@ -721,10 +767,13 @@ def main() -> int:
         sum_elapsed = sum(j["elapsedSeconds"] for j in job_results) or wall_total
         avg_speed = (total_bytes / sum_elapsed) if sum_elapsed > 0 else 0.0
 
+        final_label = f"{report_label} (partial — resumed next run)" if budget_hit else report_label
         latest = {
             "timestamp": ts.isoformat().replace("+00:00", "Z"),
             "runStamp": run_stamp,
-            "reportLabel": report_label,
+            "reportLabel": final_label,
+            "budgetStopped": budget_hit,
+            "dryRun": bool(force_dry) or (bool(job_results) and all(j.get("dryRun") for j in job_results)),
             "wallSeconds": round(wall_total, 2),
             "totalBytes": total_bytes,
             "totalFiles": total_files,
@@ -736,9 +785,10 @@ def main() -> int:
             "jobs": job_results,
         }
 
+        # Always push dashboard snapshot FIRST so it never misses a run even if git push is slow
+        dash_post(dash_url, dash_ingest_key, "/api/run", latest)
         push_private_report(reports_repo, reports_token, work_dir, run_stamp, latest, log_files)
         say("stage=push ok")
-        dash_post(dash_url, dash_ingest_key, "/api/run", latest)
         write_summary("Sync finished. Private report pushed to reports repository.")
         return 0 if not had_failure else 2
 
