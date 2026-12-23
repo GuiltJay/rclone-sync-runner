@@ -269,7 +269,7 @@ def dash_post(dash_url: str, ingest_key: str, endpoint: str, payload: dict) -> N
 
 
 class LiveTelemetryPusher:
-    """Daemon thread tailing rclone JSONL logs and pushing live progress every 2 min."""
+    """Daemon thread tailing rclone JSONL logs and pushing live progress every 15s."""
 
     def __init__(self, dash_url: str, ingest_key: str, log_path: Path, job_label: str, route: str, dry_run: bool, stage: str = "copy"):
         self.dash_url = dash_url
@@ -312,7 +312,7 @@ class LiveTelemetryPusher:
                 "transfers": parsed["transfers"],
                 "errors": parsed["errors"],
             })
-            self._stop.wait(120)
+            self._stop.wait(15)
 
 
 def run_verify(rclone_bin: str, conf_path: Path, src: str, dst: str, flags: list[str], log_path: Path, dry_run: bool) -> dict:
