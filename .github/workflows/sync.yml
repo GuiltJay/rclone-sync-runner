@@ -26,9 +26,8 @@ on:
         required: false
         default: ""
         type: string
-  # Enable schedule once baseline dry-run is verified:
-  # schedule:
-  #   - cron: '0 3 * * *'
+  schedule:
+    - cron: '0 */6 * * *'
 
 permissions:
   contents: read

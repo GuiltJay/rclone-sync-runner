@@ -3,7 +3,7 @@
     "--buffer-size", "64M",
     "--use-mmap",
     "--multi-thread-streams", "8",
-    "--multi-thread-cutoff", "64M",
+    "--multi-thread-cutoff", "128M",
     "--multi-thread-write-buffer-size", "16M",
     "--retries", "5",
     "--retries-sleep", "5s",
@@ -32,8 +32,8 @@
       "fast_list": true,
       "flags": [
         "--b2-upload-concurrency", "8",
-        "--b2-chunk-size", "96M",
-        "--b2-upload-cutoff", "96M",
+        "--b2-chunk-size", "32M",
+        "--b2-upload-cutoff", "64M",
         "--b2-hard-delete=false"
       ]
     },
