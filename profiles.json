@@ -55,8 +55,8 @@
     "dropbox": {
       "transfers": 12,
       "checkers": 16,
-      "tpslimit": 12,
-      "tpslimit_burst": 24,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
       "fast_list": false,
       "flags": [
         "--dropbox-batch-mode", "sync",
@@ -67,8 +67,8 @@
     "onedrive": {
       "transfers": 8,
       "checkers": 16,
-      "tpslimit": 10,
-      "tpslimit_burst": 16,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
       "fast_list": true,
       "flags": [
         "--onedrive-chunk-size", "102400Ki",
@@ -78,8 +78,8 @@
     "pcloud": {
       "transfers": 8,
       "checkers": 16,
-      "tpslimit": 8,
-      "tpslimit_burst": 16,
+      "tpslimit": 0,
+      "tpslimit_burst": 0,
       "fast_list": false,
       "flags": []
     },
