@@ -683,7 +683,7 @@ def main() -> int:
         dash_url = os.environ.get("DASH_URL", "").strip()
         dash_ingest_key = os.environ.get("DASH_INGEST_KEY", "").strip()
         max_run_seconds = int(os.environ.get("MAX_RUN_SECONDS", "18000"))  # 5h default (40m before 340m kill)
-        max_concurrent = max(1, min(6, int(os.environ.get("MAX_CONCURRENT_JOBS", "3"))))
+        max_concurrent = max(1, min(6, int(os.environ.get("MAX_CONCURRENT_JOBS", "2"))))
         deadline_mono = time.monotonic() + max_run_seconds
         report_label = os.environ.get("REPORT_LABEL", "").strip() or ("Dry Run" if force_dry else "Scheduled Run")
         rclone_bin = shutil.which("rclone") or "rclone"
@@ -720,7 +720,7 @@ def main() -> int:
         had_failure = False
         budget_hit = False
 
-        pusher = LiveMultiTelemetryPusher(dash_url, dash_ingest_key, interval=15.0)
+        pusher = LiveMultiTelemetryPusher(dash_url, dash_ingest_key, interval=2.0)
         pusher.start()
 
         def execute_one_job(idx: int, job: dict) -> tuple[dict, bool, bool]:

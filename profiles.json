@@ -10,7 +10,7 @@
     "--low-level-retries", "10",
     "--timeout", "5m",
     "--contimeout", "30s",
-    "--stats", "15s",
+    "--stats", "2s",
     "--stats-log-level", "INFO",
     "--use-json-log",
     "--log-level", "INFO"

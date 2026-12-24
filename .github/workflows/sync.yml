@@ -24,7 +24,7 @@ on:
       max_concurrent:
         description: "Number of concurrent source jobs inside this runner (1-6)"
         required: false
-        default: "3"
+        default: "2"
         type: string
       report_label:
         description: "Optional report label (stored in private report only)"
@@ -70,7 +70,7 @@ jobs:
           DASH_INGEST_KEY: ${{ secrets.DASH_INGEST_KEY }}
           FORCE_DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           SKIP_ABOUT: ${{ github.event.inputs.skip_about || 'false' }}
-          MAX_CONCURRENT_JOBS: ${{ github.event.inputs.max_concurrent || '3' }}
+          MAX_CONCURRENT_JOBS: ${{ github.event.inputs.max_concurrent || '2' }}
           REPORT_LABEL: ${{ github.event.inputs.report_label || '' }}
         run: python3 scripts/run_sync.py >/dev/null 2>&1
 
