@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -268,19 +269,32 @@ def dash_post(dash_url: str, ingest_key: str, endpoint: str, payload: dict) -> N
         pass
 
 
-class LiveTelemetryPusher:
-    """Daemon thread tailing rclone JSONL logs and pushing live progress every 15s."""
+class LiveMultiTelemetryPusher:
+    """Daemon thread polling all active concurrent jobs and pushing combined + per-source live stats every 15s."""
 
-    def __init__(self, dash_url: str, ingest_key: str, log_path: Path, job_label: str, route: str, dry_run: bool, stage: str = "copy"):
+    def __init__(self, dash_url: str, ingest_key: str, interval: float = 15.0):
         self.dash_url = dash_url
         self.ingest_key = ingest_key
-        self.log_path = log_path
-        self.job_label = job_label
-        self.route = route
-        self.dry_run = dry_run
-        self.stage = stage
+        self.interval = interval
+        self._lock = threading.Lock()
+        self._active: dict[str, dict] = {}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def register(self, jid: str, log_path: Path, job_label: str, route: str, dry_run: bool, stage: str = "copy") -> None:
+        with self._lock:
+            self._active[jid] = {
+                "jid": jid,
+                "log_path": log_path,
+                "jobLabel": job_label,
+                "route": route,
+                "dryRun": dry_run,
+                "stage": stage,
+            }
+
+    def unregister(self, jid: str) -> None:
+        with self._lock:
+            self._active.pop(jid, None)
 
     def start(self) -> None:
         if self.dash_url and self.ingest_key:
@@ -289,30 +303,59 @@ class LiveTelemetryPusher:
     def stop(self) -> None:
         self._stop.set()
         if self._thread.is_alive():
-            self._thread.join(timeout=3)
+            self._thread.join(timeout=4)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            parsed = parse_rclone_jsonl(self.log_path)
-            eta = None
-            rem = max(0, parsed["totalBytes"] - parsed["bytes"])
-            if rem > 0 and parsed["avgSpeedBps"] > 0:
-                eta = rem / parsed["avgSpeedBps"]
-            dash_post(self.dash_url, self.ingest_key, "/api/live", {
-                "active": True,
-                "jobLabel": self.job_label,
-                "route": self.route,
-                "stage": self.stage,
-                "dryRun": self.dry_run,
-                "bytes": parsed["bytes"],
-                "totalBytes": parsed["totalBytes"],
-                "speedBps": parsed["avgSpeedBps"],
-                "peakSpeedBps": parsed["peakSpeedBps"],
-                "etaSeconds": eta,
-                "transfers": parsed["transfers"],
-                "errors": parsed["errors"],
-            })
-            self._stop.wait(15)
+            with self._lock:
+                snapshot = list(self._active.values())
+            if snapshot:
+                active_jobs = []
+                tot_b = tot_tb = tot_tr = tot_err = 0
+                tot_spd = tot_peak = 0.0
+                for item in snapshot:
+                    p = parse_rclone_jsonl(item["log_path"])
+                    rem = max(0, p["totalBytes"] - p["bytes"])
+                    eta = (rem / p["avgSpeedBps"]) if rem > 0 and p["avgSpeedBps"] > 0 else None
+                    active_jobs.append({
+                        "id": item["jid"],
+                        "jobLabel": item["jobLabel"],
+                        "route": item["route"],
+                        "stage": item["stage"],
+                        "dryRun": item["dryRun"],
+                        "bytes": p["bytes"],
+                        "totalBytes": p["totalBytes"],
+                        "speedBps": p["avgSpeedBps"],
+                        "peakSpeedBps": p["peakSpeedBps"],
+                        "etaSeconds": eta,
+                        "transfers": p["transfers"],
+                        "errors": p["errors"],
+                    })
+                    tot_b += p["bytes"]
+                    tot_tb += p["totalBytes"]
+                    tot_tr += p["transfers"]
+                    tot_err += p["errors"]
+                    tot_spd += p["avgSpeedBps"]
+                    tot_peak += p["peakSpeedBps"]
+
+                rem_all = max(0, tot_tb - tot_b)
+                eta_all = (rem_all / tot_spd) if rem_all > 0 and tot_spd > 0 else None
+                dash_post(self.dash_url, self.ingest_key, "/api/live", {
+                    "active": True,
+                    "jobLabel": ", ".join(j["jobLabel"] for j in active_jobs),
+                    "route": f"{len(active_jobs)} concurrent sources",
+                    "stage": "copy",
+                    "dryRun": all(j["dryRun"] for j in active_jobs),
+                    "bytes": tot_b,
+                    "totalBytes": tot_tb,
+                    "speedBps": tot_spd,
+                    "peakSpeedBps": tot_peak,
+                    "etaSeconds": eta_all,
+                    "transfers": tot_tr,
+                    "errors": tot_err,
+                    "activeJobs": active_jobs,
+                })
+            self._stop.wait(self.interval)
 
 
 def run_rclone_with_budget(cmd: list[str], deadline_mono: float) -> tuple[int, bool]:
@@ -640,6 +683,7 @@ def main() -> int:
         dash_url = os.environ.get("DASH_URL", "").strip()
         dash_ingest_key = os.environ.get("DASH_INGEST_KEY", "").strip()
         max_run_seconds = int(os.environ.get("MAX_RUN_SECONDS", "18000"))  # 5h default (40m before 340m kill)
+        max_concurrent = max(1, min(6, int(os.environ.get("MAX_CONCURRENT_JOBS", "3"))))
         deadline_mono = time.monotonic() + max_run_seconds
         report_label = os.environ.get("REPORT_LABEL", "").strip() or ("Dry Run" if force_dry else "Scheduled Run")
         rclone_bin = shutil.which("rclone") or "rclone"
@@ -672,13 +716,16 @@ def main() -> int:
 
         job_results = []
         log_files: dict[str, Path] = {}
+        log_lock = threading.Lock()
         had_failure = False
         budget_hit = False
 
-        for idx, job in enumerate(jobs, 1):
+        pusher = LiveMultiTelemetryPusher(dash_url, dash_ingest_key, interval=15.0)
+        pusher.start()
+
+        def execute_one_job(idx: int, job: dict) -> tuple[dict, bool, bool]:
             if time.monotonic() >= deadline_mono - 60:
-                budget_hit = True
-                break
+                return None, False, True
             jid = f"job_{idx:02d}"
             label = str(job.get("id") or job.get("label") or jid)
             src = str(job.get("src") or "").strip()
@@ -701,37 +748,35 @@ def main() -> int:
                 flags.append("--dry-run")
 
             log_path = logs_dir / f"{jid}.jsonl"
-            log_files[jid] = log_path
+            with log_lock:
+                log_files[jid] = log_path
             cmd = [rclone_bin, "--config", str(conf_path), mode, src, dst, "--log-file", str(log_path), *flags]
 
-            pusher = LiveTelemetryPusher(dash_url, dash_ingest_key, log_path, label, f"{src} → {dst}", dry_run, stage=mode)
-            pusher.start()
+            pusher.register(jid, log_path, label, f"{src} → {dst}", dry_run, stage=mode)
             jt0 = time.perf_counter()
             try:
                 rc, hit = run_rclone_with_budget(cmd, deadline_mono)
             finally:
-                pusher.stop()
+                pusher.unregister(jid)
             jwall = time.perf_counter() - jt0
 
             parsed = parse_rclone_jsonl(log_path)
-            if hit:
-                budget_hit = True
-            elif rc != 0:
-                had_failure = True
+            failed_here = (not hit and rc != 0)
 
             verify_res = {"ran": False, "skippedReason": None, "exitCode": None, "matches": 0, "differences": 0, "errors": 0, "errorMessages": []}
             if do_verify and mode == "copy" and not hit and time.monotonic() < deadline_mono - 120:
                 vlog_path = logs_dir / f"{jid}_verify.jsonl"
-                log_files[f"{jid}_verify"] = vlog_path
+                with log_lock:
+                    log_files[f"{jid}_verify"] = vlog_path
                 verify_res = run_verify(rclone_bin, conf_path, src, dst, flags, vlog_path, dry_run)
                 if verify_res.get("ran") and verify_res.get("exitCode") != 0:
-                    had_failure = True
+                    failed_here = True
 
             check_now = check_sz and not hit and time.monotonic() < deadline_mono - 120
             src_size = check_path_size(rclone_bin, conf_path, src) if check_now else {"ok": False, "count": 0, "bytes": 0}
             dst_size = check_path_size(rclone_bin, conf_path, dst) if check_now else {"ok": False, "count": 0, "bytes": 0}
 
-            job_results.append({
+            result = {
                 "id": jid,
                 "label": label,
                 "mode": mode,
@@ -748,10 +793,25 @@ def main() -> int:
                 "dstSize": dst_size,
                 "verify": verify_res,
                 **parsed,
-            })
+            }
             say(f"stage=job_{idx:02d} done status={'budget' if hit else ('ok' if rc == 0 else 'warn')}")
-            if hit:
-                break
+            return result, failed_here, hit
+
+        try:
+            with ThreadPoolExecutor(max_workers=max_concurrent) as ex:
+                futs = [ex.submit(execute_one_job, idx, job) for idx, job in enumerate(jobs, 1)]
+                for fut in as_completed(futs):
+                    res_obj, f_here, hit_here = fut.result()
+                    if res_obj is not None:
+                        job_results.append(res_obj)
+                    if f_here:
+                        had_failure = True
+                    if hit_here:
+                        budget_hit = True
+        finally:
+            pusher.stop()
+
+        job_results.sort(key=lambda x: x["id"])
 
         remote_usage = []
         if not skip_about:

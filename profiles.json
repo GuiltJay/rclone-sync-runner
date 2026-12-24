@@ -2,8 +2,8 @@
   "global": [
     "--buffer-size", "64M",
     "--use-mmap",
-    "--multi-thread-streams", "8",
-    "--multi-thread-cutoff", "128M",
+    "--multi-thread-streams", "4",
+    "--multi-thread-cutoff", "32M",
     "--multi-thread-write-buffer-size", "16M",
     "--retries", "5",
     "--retries-sleep", "5s",
@@ -31,15 +31,15 @@
       "tpslimit_burst": 0,
       "fast_list": true,
       "flags": [
-        "--b2-upload-concurrency", "8",
-        "--b2-chunk-size", "32M",
+        "--b2-upload-concurrency", "16",
+        "--b2-chunk-size", "16M",
         "--b2-upload-cutoff", "64M",
         "--b2-hard-delete=false"
       ]
     },
     "drive": {
-      "transfers": 8,
-      "checkers": 16,
+      "transfers": 16,
+      "checkers": 32,
       "tpslimit": 0,
       "tpslimit_burst": 0,
       "fast_list": true,
@@ -48,6 +48,7 @@
         "--drive-upload-cutoff", "128M",
         "--drive-pacer-min-sleep", "10ms",
         "--drive-pacer-burst", "200",
+        "--drive-skip-dangling-shortcuts",
         "--drive-stop-on-upload-limit"
       ]
     },

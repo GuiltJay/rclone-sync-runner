@@ -21,7 +21,8 @@ def test_dynamic_profiles():
     # drive -> drive: server-side cross config enabled
     f_gd = run_sync.build_rclone_flags(profiles, "drive", "drive")
     assert "--drive-server-side-across-configs" in f_gd
-    assert f_gd[f_gd.index("--transfers") + 1] == "8"
+    assert f_gd[f_gd.index("--transfers") + 1] == "16"
+    assert "--drive-skip-dangling-shortcuts" in f_gd
 
     # b2 -> mega: bottlenecked to mega-safe 4 transfers while retaining b2 & mega backend flags
     f_bm = run_sync.build_rclone_flags(profiles, "b2", "mega")
