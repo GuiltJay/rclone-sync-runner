@@ -31,9 +31,9 @@ def test_dynamic_profiles():
     assert "--b2-chunk-size" in f_bm
     assert "--mega-hard-delete=false" in f_bm
 
-    # dropbox -> onedrive: lowest tpslimit (10) and OneDrive chunk size valid multiple of 320Ki
+    # dropbox -> onedrive: no global tpslimit choking B2/multipart calls, valid OneDrive chunk size
     f_do = run_sync.build_rclone_flags(profiles, "dropbox", "onedrive")
-    assert f_do[f_do.index("--tpslimit") + 1] == "10"
+    assert "--tpslimit" not in f_do
     assert "--onedrive-chunk-size" in f_do
     assert "--dropbox-batch-mode" in f_do
     assert "--drive-server-side-across-configs" not in f_do
@@ -41,7 +41,7 @@ def test_dynamic_profiles():
     # pcloud -> s3
     f_ps = run_sync.build_rclone_flags(profiles, "pcloud", "s3")
     assert f_ps[f_ps.index("--transfers") + 1] == "8"
-    assert f_ps[f_ps.index("--tpslimit") + 1] == "8"
+    assert "--tpslimit" not in f_ps
     assert "--s3-upload-concurrency" in f_ps
 
     print("PASS: test_dynamic_profiles")
