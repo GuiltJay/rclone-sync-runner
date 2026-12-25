@@ -100,6 +100,50 @@ def test_parse_remote_types():
         print("PASS: test_parse_remote_types")
 
 
+def test_check_remote_usage_size_fallback():
+    import subprocess
+    calls = []
+    orig = run_sync.run_silent
+
+    def fake_run_silent(cmd, timeout=None, cwd=None, env=None):
+        calls.append(cmd)
+        if "about" in cmd and "b2rem:" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=b"not supported")
+        if "size" in cmd and "b2rem:" in cmd:
+            assert "--fast-list" in cmd
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"count": 42, "bytes": 123456}).encode(), stderr=b"")
+        if "about" in cmd and "gdrem:" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"total": 1000, "used": 400, "free": 600}).encode(), stderr=b"")
+        if "about" in cmd and "partrem:" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"total": 2000, "free": 500}).encode(), stderr=b"")
+        if "size" in cmd and "partrem:" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"count": 7, "bytes": 1500}).encode(), stderr=b"")
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    run_sync.run_silent = fake_run_silent
+    try:
+        b2_info = run_sync.check_remote_usage("rclone", Path("/tmp/fake.conf"), "b2rem", "b2")
+        assert b2_info["aboutSupported"] is False
+        assert b2_info["usageSource"] == "size"
+        assert b2_info["used"] == 123456
+        assert b2_info["fileCount"] == 42
+
+        gd_info = run_sync.check_remote_usage("rclone", Path("/tmp/fake.conf"), "gdrem", "drive")
+        assert gd_info["aboutSupported"] is True
+        assert gd_info["usageSource"] == "about"
+        assert gd_info["used"] == 400 and gd_info["total"] == 1000 and gd_info["free"] == 600
+        assert not any("size" in c and "gdrem:" in c for c in calls)
+
+        part_info = run_sync.check_remote_usage("rclone", Path("/tmp/fake.conf"), "partrem", "crypt")
+        assert part_info["aboutSupported"] is True
+        assert part_info["usageSource"] == "size"
+        assert part_info["used"] == 1500 and part_info["fileCount"] == 7
+        assert part_info["total"] == 2000 and part_info["free"] == 500
+        print("PASS: test_check_remote_usage_size_fallback")
+    finally:
+        run_sync.run_silent = orig
+
+
 def test_zero_leak_on_missing_secrets():
     import io, contextlib, os
     buf_out, buf_err = io.StringIO(), io.StringIO()
@@ -122,5 +166,6 @@ if __name__ == "__main__":
     test_dynamic_profiles()
     test_parse_jsonl_and_reports()
     test_parse_remote_types()
+    test_check_remote_usage_size_fallback()
     test_zero_leak_on_missing_secrets()
     print("ALL TESTS PASSED")

@@ -217,8 +217,19 @@ def run_silent(cmd: list[str], timeout: int | None = None, cwd: Path | None = No
 
 
 def check_remote_usage(rclone_bin: str, conf_path: Path, remote_name: str, remote_type: str) -> dict:
-    """Run rclone about for a remote (handles remotes that don't support about)."""
-    info = {"remote": remote_name, "type": remote_type, "aboutSupported": False, "total": None, "used": None, "free": None, "trashed": None, "other": None}
+    """Run rclone about for a remote, falling back to rclone size when about returns n/a (e.g., b2)."""
+    info = {
+        "remote": remote_name,
+        "type": remote_type,
+        "aboutSupported": False,
+        "usageSource": None,
+        "fileCount": None,
+        "total": None,
+        "used": None,
+        "free": None,
+        "trashed": None,
+        "other": None,
+    }
     try:
         res = run_silent([rclone_bin, "--config", str(conf_path), "about", f"{remote_name}:", "--json"], timeout=90)
         if res.returncode == 0 and res.stdout.strip():
@@ -227,16 +238,30 @@ def check_remote_usage(rclone_bin: str, conf_path: Path, remote_name: str, remot
             for k in ("total", "used", "free", "trashed", "other"):
                 if k in d and d[k] is not None:
                     info[k] = int(d[k])
+            if info["used"] is not None:
+                info["usageSource"] = "about"
     except Exception:
         pass
+
+    # Fallback to rclone size whenever about is unsupported or reports n/a used space (especially b2).
+    if not info["aboutSupported"] or info["used"] is None:
+        use_fast = remote_type in {"b2", "s3", "drive", "crypt", "onedrive"}
+        sz = check_path_size(rclone_bin, conf_path, f"{remote_name}:", fast_list=use_fast, timeout=300)
+        if sz["ok"]:
+            info["used"] = sz["bytes"]
+            info["fileCount"] = sz["count"]
+            info["usageSource"] = "size"
     return info
 
 
-def check_path_size(rclone_bin: str, conf_path: Path, spec: str) -> dict:
+def check_path_size(rclone_bin: str, conf_path: Path, spec: str, fast_list: bool = False, timeout: int = 300) -> dict:
     """Run rclone size on a remote:path specification."""
     out = {"target": spec, "ok": False, "count": 0, "bytes": 0}
+    cmd = [rclone_bin, "--config", str(conf_path), "size", spec, "--json"]
+    if fast_list:
+        cmd.append("--fast-list")
     try:
-        res = run_silent([rclone_bin, "--config", str(conf_path), "size", spec, "--json"], timeout=300)
+        res = run_silent(cmd, timeout=timeout)
         if res.returncode == 0 and res.stdout.strip():
             d = json.loads(res.stdout.decode("utf-8", "ignore"))
             out["ok"] = True
@@ -467,10 +492,17 @@ def render_html_dashboard(history: list[dict], latest: dict) -> str:
 
     usage_rows = ""
     for u in latest.get("remoteUsage", []):
+        is_size = u.get("usageSource") == "size"
         tot = fmt_bytes(u["total"]) if u.get("total") is not None else "n/a"
-        used = fmt_bytes(u["used"]) if u.get("used") is not None else "n/a"
+        used = (fmt_bytes(u["used"]) + (" (size)" if is_size else "")) if u.get("used") is not None else "n/a"
         free = fmt_bytes(u["free"]) if u.get("free") is not None else "n/a"
-        pct = f"{(u['used']/u['total']*100):.1f}%" if u.get("total") and u.get("used") is not None else "-"
+        if u.get("total") and u.get("used") is not None:
+            pct = f"{(u['used']/u['total']*100):.1f}%" + (" (size)" if is_size else "")
+        elif is_size:
+            cnt = u.get("fileCount")
+            pct = f"size ({cnt:,} files)" if cnt is not None else "size"
+        else:
+            pct = "-"
         usage_rows += (
             f"<tr><td class='mono'><strong>{esc(u['remote'])}</strong></td>"
             f"<td><span class='badge'>{esc(u['type'])}</span></td>"
@@ -557,7 +589,7 @@ pre{{background:var(--bg);border:1px solid var(--border);border-radius:8px;paddi
 </section>
 <h2>Latest Run — Transfer Jobs</h2>
 <div class="card"><table><thead><tr><th>Job</th><th>Mode</th><th>Route</th><th>Transferred / Files</th><th>Speed</th><th>Size Check (Src → Dst)</th><th>Verify</th><th>Status</th></tr></thead><tbody>{job_rows or "<tr><td colspan='8' class='muted'>No jobs</td></tr>"}</tbody></table></div>
-<h2>Drive Usage (rclone about)</h2>
+<h2>Drive Usage (about / size fallback)</h2>
 <div class="card"><table><thead><tr><th>Remote</th><th>Type</th><th>Used</th><th>Free</th><th>Total</th><th>%</th></tr></thead><tbody>{usage_rows or "<tr><td colspan='6' class='muted'>No usage data</td></tr>"}</tbody></table></div>
 {"<h2>Errors in Latest Run</h2>" + err_blocks if err_blocks else ""}
 <h2>Run History (Last 50)</h2>
@@ -591,7 +623,8 @@ def render_md_summary(history: list[dict], latest: dict) -> str:
         )
     lines += ["", "## Drive Usage", "", "| Remote | Type | Used | Free | Total |", "|---|---|---|---|---|"]
     for u in latest.get("remoteUsage", []):
-        used = fmt_bytes(u["used"]) if u.get("used") is not None else "n/a"
+        is_size = u.get("usageSource") == "size"
+        used = (fmt_bytes(u["used"]) + (" (size)" if is_size else "")) if u.get("used") is not None else "n/a"
         free = fmt_bytes(u["free"]) if u.get("free") is not None else "n/a"
         tot = fmt_bytes(u["total"]) if u.get("total") is not None else "n/a"
         lines.append(f"| `{u['remote']}` | {u['type']} | {used} | {free} | {tot} |")
